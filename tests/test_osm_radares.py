@@ -116,18 +116,31 @@ class ZonasTest(unittest.TestCase):
         self.assertEqual(en_zona([self.zona], 2.17, 41.38), "cataluna")
         self.assertIsNone(en_zona([self.zona], -3.7, 40.4))
 
-    def test_radares_osm_solo_dentro(self):
+    def test_radares_osm_de_toda_espana_sin_duplicar_la_dgt(self):
         camaras = secuencia([
+            # Barcelona (Cataluña)
             {"type": "Feature", "geometry": {"type": "Point", "coordinates": [2.17, 41.38]},
              "properties": {"@id": 123, "highway": "speed_camera", "maxspeed": "80"}},
+            # Madrid, sin radar DGT cerca: se queda (muchos municipales solo están en OSM)
             {"type": "Feature", "geometry": {"type": "Point", "coordinates": [-3.7, 40.4]},
              "properties": {"@id": 456, "highway": "speed_camera"}},
+            # A ~60 m de un radar fijo de la DGT: es el mismo, se quita
+            {"type": "Feature", "geometry": {"type": "Point", "coordinates": [-4.0007, 40.5]},
+             "properties": {"@id": 789, "highway": "speed_camera"}},
+            # A ~110 m del final de un tramo de la DGT: se quita
+            {"type": "Feature", "geometry": {"type": "Point", "coordinates": [-5.0, 41.001]},
+             "properties": {"@id": 999, "highway": "speed_camera"}},
         ])
-        osm = radares_osm(camaras, [self.zona])
-        self.assertEqual(len(osm), 1)
-        self.assertEqual(osm[0]["properties"]["id"], "osm:123")
+        dgt = [
+            {"type": "Feature", "geometry": {"type": "Point", "coordinates": [-4.0, 40.5]}, "properties": {"id": "dgt:f"}},
+            {"type": "Feature", "geometry": {"type": "LineString", "coordinates": [[-5.1, 40.95], [-5.0, 41.0]]},
+             "properties": {"id": "dgt:t"}},
+        ]
+        osm, duplicados = radares_osm(camaras, [self.zona], dgt)
+        self.assertEqual([r["properties"]["id"] for r in osm], ["osm:123", "osm:456"])
+        self.assertEqual([r["properties"]["zona"] for r in osm], ["cataluna", "resto"])
         self.assertEqual(osm[0]["properties"]["limite"], 80)
-
+        self.assertEqual(duplicados, 2)
 
 if __name__ == "__main__":
     unittest.main()
