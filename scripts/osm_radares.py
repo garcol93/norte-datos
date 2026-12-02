@@ -4,8 +4,10 @@
 1. Asigna a cada radar de la DGT el límite de velocidad (`maxspeed`) de la vía
    de OSM más cercana. Si la vía no tiene `maxspeed`, deja un límite genérico
    por tipo de vía marcado como aproximado.
-2. Saca los radares de OSM (`highway=speed_camera`) de Cataluña y País Vasco,
-   que la DGT no publica.
+2. Saca los radares de OSM (`highway=speed_camera`) de toda España: en Cataluña
+   y País Vasco, que la DGT no publica, y en el resto los que la DGT no tiene
+   (muchos municipales). Fuera de esas dos comunidades se quita la cámara OSM
+   que está a menos de DUPLICADO_M de un radar de la DGT (manda la DGT).
 3. Genera los contornos simplificados de esas dos comunidades para que la app
    sepa cuándo se circula por ellas.
 
@@ -45,6 +47,9 @@ COMUNIDADES = {
 }
 
 DISTANCIA_MAXIMA_M = 40.0
+# Una cámara OSM a menos de esto de un radar DGT (fijo, o inicio o fin de tramo) es el mismo radar
+DUPLICADO_M = 150.0
+CELDA_DUPLICADO = 0.003  # ~300 m, mayor que DUPLICADO_M
 CELDA = 0.002  # ~200 m
 
 
@@ -273,8 +278,30 @@ def leer_comunidades(ruta: Path, tolerancia: float) -> list[dict]:
     return zonas
 
 
-def radares_osm(camaras: Path, zonas: list[dict]) -> list[dict]:
+def indice_dgt(dgt: list[dict]) -> dict[tuple[int, int], list[list[float]]]:
+    """Puntos de los radares de la DGT (fijos e inicio y fin de tramo) por celdas de ~300 m."""
+    indice: dict[tuple[int, int], list[list[float]]] = {}
+    for r in dgt:
+        for p in puntos_de_radar(r):
+            indice.setdefault((int(math.floor(p[0] / CELDA_DUPLICADO)), int(math.floor(p[1] / CELDA_DUPLICADO))), []).append(p)
+    return indice
+
+
+def cerca_de_dgt(indice: dict, lon: float, lat: float) -> bool:
+    cx, cy = int(math.floor(lon / CELDA_DUPLICADO)), int(math.floor(lat / CELDA_DUPLICADO))
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for p in indice.get((cx + dx, cy + dy), ()):
+                if distancia_a_segmento([lon, lat], p, p) <= DUPLICADO_M:
+                    return True
+    return False
+
+
+def radares_osm(camaras: Path, zonas: list[dict], dgt: list[dict]) -> tuple[list[dict], int]:
+    """Cámaras de OSM de toda España; devuelve (radares, cuántos se quitaron por estar ya en la DGT)."""
+    indice = indice_dgt(dgt)
     salida = []
+    duplicados = 0
     for f in leer_secuencia(camaras):
         g = f.get("geometry") or {}
         if g.get("type") != "Point":
@@ -282,7 +309,11 @@ def radares_osm(camaras: Path, zonas: list[dict]) -> list[dict]:
         lon, lat = g["coordinates"]
         zona = en_zona(zonas, lon, lat)
         if zona is None:
-            continue  # fuera de Cataluña y País Vasco ya avisa la DGT
+            # Fuera de Cataluña y País Vasco: solo si la DGT no lo tiene ya
+            if cerca_de_dgt(indice, lon, lat):
+                duplicados += 1
+                continue
+            zona = "resto"
         tags = f.get("properties") or {}
         ident = tags.get("@id") or f.get("id") or f"{lon:.5f},{lat:.5f}"
         try:
@@ -303,7 +334,7 @@ def radares_osm(camaras: Path, zonas: list[dict]) -> list[dict]:
                 "direccion_osm": direccion,
             },
         })
-    return salida
+    return salida, duplicados
 
 
 def escribir(ruta: Path, datos: dict) -> None:
@@ -325,7 +356,7 @@ def main() -> None:
     dgt = json.loads(o.dgt.read_text(encoding="utf-8"))
     zonas = leer_comunidades(o.comunidades, o.tolerancia)
     escribir(o.salida_zonas, {"type": "FeatureCollection", "features": zonas})
-    osm = radares_osm(o.camaras, zonas)
+    osm, duplicados = radares_osm(o.camaras, zonas, dgt["features"])
 
     # Un solo recorrido del archivo de vías (es grande) para todos los radares
     estad = asignar_limites(dgt["features"] + osm, o.vias)
@@ -339,8 +370,8 @@ def main() -> None:
         "metadata": {"fuente": "© OpenStreetMap contributors (highway=speed_camera)"},
         "features": osm,
     })
-    por_zona = {z: sum(1 for r in osm if r["properties"]["zona"] == z) for z in COMUNIDADES}
-    print(f"radares OSM: {len(osm)} {por_zona}", file=sys.stderr)
+    por_zona = {z: sum(1 for r in osm if r["properties"]["zona"] == z) for z in [*COMUNIDADES, "resto"]}
+    print(f"radares OSM: {len(osm)} {por_zona}; quitados por estar ya en la DGT: {duplicados}", file=sys.stderr)
 
 
 if __name__ == "__main__":
