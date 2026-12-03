@@ -94,3 +94,12 @@ jobs:
           gh release view catalogo >/dev/null 2>&1 || gh release create catalogo \
             --title "Catálogo" --notes "Índice de mapas y radares que consulta la app Norte."
           gh release upload catalogo build/catalogo.json --clobber
+      - name: Quitar versiones viejas
+        # Se quedan la actual y la anterior (una radio a medias con la anterior puede terminarla)
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' \
+            | grep "^busqueda-[0-9]\{8\}$" | sort -r | tail -n +3 \
+            | while read -r t; do
+                echo "se borra $t"
+                gh release delete "$t" --yes --cleanup-tag || echo "::warning::No se pudo borrar $t"
+              done
