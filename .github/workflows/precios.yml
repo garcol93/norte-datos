@@ -25,11 +25,23 @@ jobs:
       - name: Pruebas
         run: python3 -m unittest tests.test_precios -v
       - name: Descargar y resumir
+        id: descarga
         run: |
-          curl -sfL --retry 4 --retry-delay 20 -m 180 -H "Accept: application/json" \
-            -o estaciones.json "https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/"
+          # El Ministerio se cae a ratos (de madrugada, sobre todo): se insiste unos minutos
+          codigo=$(curl -sL --retry 6 --retry-delay 60 --retry-all-errors -m 180 -H "Accept: application/json" \
+            -w "%{http_code}" -o estaciones.json \
+            "https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/") || true
+          echo "Ministerio: HTTP ${codigo:-sin respuesta}"
+          if [ "$codigo" != "200" ] || [ ! -s estaciones.json ]; then
+            # No depende de nosotros: se mantienen los precios publicados y no se marca fracaso
+            echo "::warning::El Ministerio no respondió (HTTP ${codigo:-sin respuesta}); se mantienen los precios publicados"
+            echo "publicar=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           python3 scripts/precios.py estaciones.json salida
+          echo "publicar=si" >> "$GITHUB_OUTPUT"
       - name: Publicar
+        if: steps.descarga.outputs.publicar == 'si'
         run: |
           gh release view precios >/dev/null 2>&1 || \
             gh release create precios --title "Precios de carburantes" --notes "Precios del Ministerio, resumidos para Norte cada 3 horas."
