@@ -20,8 +20,7 @@ jobs:
         run: |
           cat > consulta.txt <<'EOF'
           [out:json][timeout:600];
-          area["ISO3166-1"="ES"][admin_level=2]->.es;
-          node[highway=speed_camera](area.es)->.c;
+          node[highway=speed_camera](35.9,-9.4,43.9,4.4)->.c;
           .c out body;
           rel(bn.c)[type=enforcement];
           out body;
@@ -33,7 +32,7 @@ jobs:
           for u in https://overpass-api.de/api/interpreter https://overpass.kumi.systems/api/interpreter; do
             curl -sfL --retry 3 --retry-delay 30 --retry-all-errors -m 900 --data-urlencode "data@consulta.txt" -o camaras-osm.json "$u" && break
           done
-          ls -la camaras-osm.json
+          ls -la camaras-osm.json; head -c 700 camaras-osm.json; echo
           python3 -c "import json,collections as c;d=json.load(open('camaras-osm.json'))['elements'];print(c.Counter(e['type']+('/'+e['tags'].get('highway','') if e.get('tags') else '') for e in d).most_common(12))"
       - name: Publicar
         run: |
