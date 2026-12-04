@@ -29,5 +29,5 @@ jobs:
           zcat camaras-osm.opl.gz | grep "^r" | head -3
       - name: Publicar
         run: |
-          gh release view sondeo >/dev/null 2>&1 || gh release create sondeo --title "Sondeos" --notes "Muestras para decidir cambios; no las usa la app."
-          gh release upload sondeo camaras-osm.opl.gz --clobber
+          gh release view sondeo -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create sondeo -R "$GITHUB_REPOSITORY" --title "Sondeos" --notes "Muestras para decidir cambios; no las usa la app."
+          gh release upload sondeo camaras-osm.opl.gz -R "$GITHUB_REPOSITORY" --clobber
