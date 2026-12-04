@@ -37,7 +37,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
           mkdir -p datos
           for r in spain portugal andorra; do
-            curl -sfL --retry 3 -o "datos/$r.osm.pbf" "https://download.geofabrik.de/europe/$r-latest.osm.pbf"
+            curl -sfL --retry 5 --retry-delay 60 --retry-all-errors --connect-timeout 30 -o "datos/$r.osm.pbf" "https://download.geofabrik.de/europe/$r-latest.osm.pbf"
           done
           osmium merge datos/spain.osm.pbf datos/portugal.osm.pbf datos/andorra.osm.pbf -o datos/iberia.osm.pbf
           rm datos/spain.osm.pbf datos/portugal.osm.pbf datos/andorra.osm.pbf

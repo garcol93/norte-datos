@@ -56,7 +56,7 @@ jobs:
       # esas dos comunidades, desde OpenStreetMap
       - name: Datos de OpenStreetMap
         run: |
-          curl -sfL --retry 3 -o espana.osm.pbf https://download.geofabrik.de/europe/spain-latest.osm.pbf
+          curl -sfL --retry 5 --retry-delay 60 --retry-all-errors --connect-timeout 30 -o espana.osm.pbf https://download.geofabrik.de/europe/spain-latest.osm.pbf
           osmium tags-filter espana.osm.pbf \
             w/highway=motorway,motorway_link,trunk,trunk_link,primary,primary_link,secondary,secondary_link,tertiary,tertiary_link,unclassified,residential,living_street \
             -o vias.osm.pbf
