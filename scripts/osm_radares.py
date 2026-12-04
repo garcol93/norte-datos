@@ -20,6 +20,7 @@ Entradas (GeoJSON en secuencia, una entidad por línea, de `osmium export`):
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import math
 import re
@@ -297,44 +298,145 @@ def cerca_de_dgt(indice: dict, lon: float, lat: float) -> bool:
     return False
 
 
-def radares_osm(camaras: Path, zonas: list[dict], dgt: list[dict]) -> tuple[list[dict], int]:
-    """Cámaras de OSM de toda España; devuelve (radares, cuántos se quitaron por estar ya en la DGT)."""
+# Qué controla cada cámara según OSM (relaciones type=enforcement o la etiqueta del nodo)
+SEMAFORO = {"traffic_signals", "red_light_camera"}
+VELOCIDAD = {"maxspeed", "average_speed"}
+# Lo que no es ni velocidad ni semáforo (accesos, controles, peso, altura…): no se avisa
+OTROS = {"access", "check", "maxheight", "maxweight", "seatbelt"}
+MIN_SENTIDO_M = 5.0
+
+
+def _opl_texto(v: str) -> str:
+    """Deshace el escape de OPL (%XXXX% = carácter Unicode)."""
+    return re.sub(r"%([0-9a-fA-F]+)%", lambda m: chr(int(m.group(1), 16)), v)
+
+
+def _opl_tags(campo: str) -> dict:
+    if not campo.startswith("T") or len(campo) == 1:
+        return {}
+    tags = {}
+    for kv in campo[1:].split(","):
+        if "=" in kv:
+            k, v = kv.split("=", 1)
+            tags[_opl_texto(k)] = _opl_texto(v)
+    return tags
+
+
+def distancia_m(a, b) -> float:
+    kx = 111_320.0 * math.cos(math.radians(a[1]))
+    return math.hypot((b[0] - a[0]) * kx, (b[1] - a[1]) * 110_540.0)
+
+
+def leer_enforcement(ruta: Path | None) -> dict[str, dict]:
+    """Relaciones `type=enforcement` (OPL de osmium, con sus nodos) por id de cámara.
+
+    Para cada cámara (`device`): qué controla (`tipos`), el sentido que controla
+    (`rumbo`, de `from` a `to`, o con la propia cámara si falta uno) y el
+    `maxspeed` de la relación.
+    """
+    if ruta is None or not ruta.exists():
+        return {}
+    nodos: dict[str, tuple[float, float]] = {}
+    relaciones = []
+    abrir = gzip.open if ruta.suffix == ".gz" else open
+    with abrir(ruta, "rt", encoding="utf-8") as f:
+        for linea in f:
+            campos = linea.rstrip("\n").split(" ")
+            if linea[0] == "n" and len(campos) >= 10 and campos[8][1:] and campos[9][1:]:
+                nodos[campos[0][1:]] = (float(campos[8][1:]), float(campos[9][1:]))
+            elif linea[0] == "r" and len(campos) >= 9:
+                tags = _opl_tags(campos[7])
+                miembros = [m.split("@", 1) for m in campos[8][1:].split(",") if "@" in m]
+                relaciones.append((tags, miembros))
+    salida: dict[str, dict] = {}
+    for tags, miembros in relaciones:
+        papeles: dict[str, list[str]] = {}
+        for ref, rol in miembros:
+            if ref.startswith("n"):
+                papeles.setdefault(rol, []).append(ref[1:])
+        for dev in papeles.get("device", []):
+            info = salida.setdefault(dev, {"tipos": set(), "rumbo": None, "maxspeed": None})
+            if tags.get("enforcement"):
+                info["tipos"].add(tags["enforcement"])
+            if info["maxspeed"] is None:
+                info["maxspeed"] = parsear_maxspeed(tags.get("maxspeed"))
+            if info["rumbo"] is None:
+                desde = next((nodos[n] for n in papeles.get("from", []) if n in nodos), None)
+                hasta = next((nodos[n] for n in papeles.get("to", []) if n in nodos), None)
+                cam = nodos.get(dev)
+                a, b = (desde, hasta) if desde and hasta else (desde, cam) if desde else (cam, hasta)
+                if a and b and distancia_m(a, b) >= MIN_SENTIDO_M:
+                    info["rumbo"] = rumbo_segmento(a, b)
+    return salida
+
+
+def clase_camara(tags: dict, relacion: dict | None) -> str:
+    """«velocidad», «semaforo» u «otro» (no se avisa). Sin datos, velocidad."""
+    tipos = set(relacion["tipos"]) if relacion else set()
+    for k in ("enforcement", "speed_camera"):
+        if tags.get(k):
+            tipos.add(tags[k])
+    if not tipos or tipos & VELOCIDAD:
+        return "velocidad"
+    if tipos & SEMAFORO:
+        return "semaforo"
+    if tipos <= OTROS:
+        return "otro"
+    return "velocidad"
+
+
+def radares_osm(camaras: Path, zonas: list[dict], dgt: list[dict],
+                relaciones: dict[str, dict] | None = None) -> tuple[list[dict], list[dict], int]:
+    """Cámaras de OSM de toda España.
+
+    Devuelve (radares de velocidad, cámaras de semáforo en rojo, cuántos radares
+    se quitaron por estar ya en la DGT). Lo que no es ni una cosa ni otra se descarta.
+    """
+    relaciones = relaciones or {}
     indice = indice_dgt(dgt)
-    salida = []
+    salida, semaforos = [], []
     duplicados = 0
     for f in leer_secuencia(camaras):
         g = f.get("geometry") or {}
         if g.get("type") != "Point":
             continue
         lon, lat = g["coordinates"]
+        tags = f.get("properties") or {}
+        ident = tags.get("@id") or f.get("id") or f"{lon:.5f},{lat:.5f}"
+        rel = relaciones.get(str(ident).removeprefix("n"))
+        clase = clase_camara(tags, rel)
+        if clase == "otro":
+            continue
         zona = en_zona(zonas, lon, lat)
         if zona is None:
             # Fuera de Cataluña y País Vasco: solo si la DGT no lo tiene ya
-            if cerca_de_dgt(indice, lon, lat):
+            if clase == "velocidad" and cerca_de_dgt(indice, lon, lat):
                 duplicados += 1
                 continue
             zona = "resto"
-        tags = f.get("properties") or {}
-        ident = tags.get("@id") or f.get("id") or f"{lon:.5f},{lat:.5f}"
-        try:
-            direccion = float(tags.get("direction", "")) % 360
-        except ValueError:
-            direccion = None
-        salida.append({
+        # El sentido de la relación (de «from» a «to») manda sobre la etiqueta direction
+        direccion = rel["rumbo"] if rel and rel["rumbo"] is not None else None
+        if direccion is None:
+            try:
+                direccion = float(tags.get("direction", "")) % 360
+            except ValueError:
+                direccion = None
+        limite = parsear_maxspeed(tags.get("maxspeed")) or (rel["maxspeed"] if rel else None)
+        (salida if clase == "velocidad" else semaforos).append({
             "type": "Feature",
             "geometry": {"type": "Point", "coordinates": [round(lon, 6), round(lat, 6)]},
             "properties": {
                 "id": f"osm:{ident}",
                 "fuente": "osm",
-                "tipo": "fijo",
-                "limite": parsear_maxspeed(tags.get("maxspeed")),
+                "tipo": "fijo" if clase == "velocidad" else "semaforo",
+                "limite": limite if clase == "velocidad" else None,
                 "limite_aprox": None,
                 "carretera": tags.get("ref"),
                 "zona": zona,
                 "direccion_osm": direccion,
             },
         })
-    return salida, duplicados
+    return salida, semaforos, duplicados
 
 
 def escribir(ruta: Path, datos: dict) -> None:
@@ -350,16 +452,23 @@ def main() -> None:
     a.add_argument("--comunidades", type=Path, required=True)
     a.add_argument("--salida-osm", type=Path, required=True)
     a.add_argument("--salida-zonas", type=Path, required=True)
+    a.add_argument("--enforcement", type=Path, help="relaciones type=enforcement en OPL (osmium cat -f opl)")
+    a.add_argument("--salida-semaforos", type=Path, help="cámaras de semáforo en rojo (GeoJSON aparte)")
     a.add_argument("--tolerancia", type=float, default=0.005, help="simplificación de contornos en grados")
     o = a.parse_args()
 
     dgt = json.loads(o.dgt.read_text(encoding="utf-8"))
     zonas = leer_comunidades(o.comunidades, o.tolerancia)
     escribir(o.salida_zonas, {"type": "FeatureCollection", "features": zonas})
-    osm, duplicados = radares_osm(o.camaras, zonas, dgt["features"])
+    relaciones = leer_enforcement(o.enforcement)
+    osm, semaforos, duplicados = radares_osm(o.camaras, zonas, dgt["features"], relaciones)
 
     # Un solo recorrido del archivo de vías (es grande) para todos los radares
-    estad = asignar_limites(dgt["features"] + osm, o.vias)
+    estad = asignar_limites(dgt["features"] + osm + semaforos, o.vias)
+    for r in semaforos:
+        # Una cámara de semáforo no tiene límite que avisar
+        r["properties"]["limite"] = None
+        r["properties"]["limite_aprox"] = None
     dgt["metadata"]["limites"] = "OSM maxspeed (exacto) o genérico por tipo de vía (aprox.)"
     dgt["metadata"]["rumbo"] = "dirección de la vía OSM en el radar; doble_sentido si no se sabe el sentido"
     escribir(o.dgt, dgt)
@@ -370,8 +479,16 @@ def main() -> None:
         "metadata": {"fuente": "© OpenStreetMap contributors (highway=speed_camera)"},
         "features": osm,
     })
+    if o.salida_semaforos:
+        escribir(o.salida_semaforos, {
+            "type": "FeatureCollection",
+            "metadata": {"fuente": "© OpenStreetMap contributors (enforcement=traffic_signals)"},
+            "features": semaforos,
+        })
     por_zona = {z: sum(1 for r in osm if r["properties"]["zona"] == z) for z in [*COMUNIDADES, "resto"]}
-    print(f"radares OSM: {len(osm)} {por_zona}; quitados por estar ya en la DGT: {duplicados}", file=sys.stderr)
+    con_sentido = sum(1 for r in osm if r["properties"].get("doble_sentido") is False)
+    print(f"radares OSM: {len(osm)} {por_zona} ({con_sentido} con sentido); de semáforo: {len(semaforos)}; "
+          f"relaciones enforcement: {len(relaciones)}; quitados por estar ya en la DGT: {duplicados}", file=sys.stderr)
 
 
 if __name__ == "__main__":

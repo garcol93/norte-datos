@@ -7,7 +7,9 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ / "scripts"))
 
-from osm_radares import asignar_limites, en_zona, limite_de_via, parsear_maxspeed, radares_osm  # noqa: E402
+from osm_radares import (  # noqa: E402
+    asignar_limites, clase_camara, en_zona, leer_enforcement, limite_de_via, parsear_maxspeed, radares_osm,
+)
 
 
 def secuencia(entidades):
@@ -136,11 +138,69 @@ class ZonasTest(unittest.TestCase):
             {"type": "Feature", "geometry": {"type": "LineString", "coordinates": [[-5.1, 40.95], [-5.0, 41.0]]},
              "properties": {"id": "dgt:t"}},
         ]
-        osm, duplicados = radares_osm(camaras, [self.zona], dgt)
+        osm, semaforos, duplicados = radares_osm(camaras, [self.zona], dgt)
+        self.assertEqual(semaforos, [])
         self.assertEqual([r["properties"]["id"] for r in osm], ["osm:123", "osm:456"])
         self.assertEqual([r["properties"]["zona"] for r in osm], ["cataluna", "resto"])
         self.assertEqual(osm[0]["properties"]["limite"], 80)
         self.assertEqual(duplicados, 2)
+
+class EnforcementTest(unittest.TestCase):
+    """Relaciones type=enforcement de OSM: qué controla cada cámara y en qué sentido."""
+
+    OPL = "\n".join([
+        # Cámara de semáforo en León (Paseo Condesa de Sagasta), sentido noroeste
+        "n7936773336 v2 dV c0 t2024-11-21T00:28:53Z i0 u Tdirection=325,highway=speed_camera,maxspeed=50 x-5.5794111 y42.5982876",
+        "n12360445637 v1 dV c0 t2024-11-21T00:28:53Z i0 u T x-5.5790 y42.5978",
+        "n4880580289 v1 dV c0 t2024-11-21T00:28:53Z i0 u T x-5.5800 y42.5990",
+        "r13128211 v2 dV c0 t2024-11-21T00:28:53Z i0 u Tenforcement=traffic_signals,type=enforcement "
+        "Mn12360445637@from,n4880580289@to,n7936773336@device",
+        # Radar de velocidad con el sentido solo en la relación (hacia el este) y su límite
+        "n100 v1 dV c0 t2024-01-01T00:00:00Z i0 u Thighway=speed_camera x-3.7000 y40.4000",
+        "n101 v1 dV c0 t2024-01-01T00:00:00Z i0 u T x-3.7010 y40.4000",
+        "r200 v1 dV c0 t2024-01-01T00:00:00Z i0 u Tenforcement=maxspeed,maxspeed=80,type=enforcement Mn101@from,n100@device",
+        # Control de acceso: no es radar
+        "n300 v1 dV c0 t2024-01-01T00:00:00Z i0 u Thighway=speed_camera x-3.6000 y40.5000",
+        "r301 v1 dV c0 t2024-01-01T00:00:00Z i0 u Tenforcement=access,type=enforcement Mn300@device",
+    ]) + "\n"
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        (self.dir / "enf.opl").write_text(self.OPL, encoding="utf-8")
+        self.rel = leer_enforcement(self.dir / "enf.opl")
+
+    def test_lee_tipo_sentido_y_limite(self):
+        self.assertEqual(self.rel["7936773336"]["tipos"], {"traffic_signals"})
+        self.assertAlmostEqual(self.rel["7936773336"]["rumbo"], 326, delta=10)
+        self.assertEqual(self.rel["100"]["maxspeed"], 80)
+        self.assertAlmostEqual(self.rel["100"]["rumbo"], 90, delta=2)
+
+    def test_clase(self):
+        self.assertEqual(clase_camara({}, self.rel["7936773336"]), "semaforo")
+        self.assertEqual(clase_camara({}, self.rel["300"]), "otro")
+        self.assertEqual(clase_camara({}, None), "velocidad")
+        self.assertEqual(clase_camara({"enforcement": "red_light_camera"}, None), "semaforo")
+        # Si controla velocidad y semáforo, es radar de velocidad
+        self.assertEqual(clase_camara({"enforcement": "traffic_signals"}, self.rel["100"]), "velocidad")
+
+    def test_semaforos_aparte_y_sentido_de_la_relacion(self):
+        camaras = secuencia([
+            {"type": "Feature", "geometry": {"type": "Point", "coordinates": [-5.5794111, 42.5982876]},
+             "properties": {"@id": 7936773336, "highway": "speed_camera", "maxspeed": "50", "direction": "325"}},
+            {"type": "Feature", "geometry": {"type": "Point", "coordinates": [-3.7, 40.4]},
+             "properties": {"@id": 100, "highway": "speed_camera", "direction": "270"}},
+            {"type": "Feature", "geometry": {"type": "Point", "coordinates": [-3.6, 40.5]},
+             "properties": {"@id": 300, "highway": "speed_camera"}},
+        ])
+        osm, semaforos, _ = radares_osm(camaras, [], [], self.rel)
+        self.assertEqual([r["properties"]["id"] for r in osm], ["osm:100"])
+        self.assertEqual([r["properties"]["id"] for r in semaforos], ["osm:7936773336"])
+        self.assertEqual(semaforos[0]["properties"]["tipo"], "semaforo")
+        self.assertIsNone(semaforos[0]["properties"]["limite"])
+        # La relación manda sobre direction (270) y da el límite que no trae el nodo
+        self.assertAlmostEqual(osm[0]["properties"]["direccion_osm"], 90, delta=2)
+        self.assertEqual(osm[0]["properties"]["limite"], 80)
+
 
 if __name__ == "__main__":
     unittest.main()

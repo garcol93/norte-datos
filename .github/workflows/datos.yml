@@ -63,11 +63,15 @@ jobs:
           osmium export vias.osm.pbf -f geojsonseq --geometry-types=linestring -o vias.geojsonseq
           osmium tags-filter espana.osm.pbf n/highway=speed_camera -o camaras.osm.pbf
           osmium export camaras.osm.pbf -f geojsonseq --geometry-types=point -a id -o camaras.geojsonseq
+          # Qué controla cada cámara (velocidad, tramo, semáforo…) y en qué sentido
+          osmium tags-filter espana.osm.pbf r/type=enforcement -o enforcement.osm.pbf
+          osmium cat enforcement.osm.pbf -f opl -o enforcement.opl
           osmium tags-filter espana.osm.pbf r/admin_level=4 -o comunidades.osm.pbf
           osmium export comunidades.osm.pbf -f geojsonseq --geometry-types=polygon -o comunidades.geojsonseq
           python3 scripts/osm_radares.py --dgt build/dgt.geojson \
             --vias vias.geojsonseq --camaras camaras.geojsonseq --comunidades comunidades.geojsonseq \
-            --salida-osm build/osm.geojson --salida-zonas build/zonas.geojson
+            --enforcement enforcement.opl \
+            --salida-osm build/osm.geojson --salida-zonas build/zonas.geojson --salida-semaforos build/semaforos.geojson
           python3 scripts/simulaciones.py --dgt build/dgt.geojson --osm build/osm.geojson \
             --vias vias.geojsonseq --salida build/simulaciones.json
           # Zonas de bajas emisiones
@@ -79,7 +83,7 @@ jobs:
         run: |
           gh release view radares >/dev/null 2>&1 || gh release create radares \
             --title "Radares" --notes "Radares fijos y de tramo para Norte. Se actualizan cada semana."
-          gh release upload radares build/dgt.geojson build/osm.geojson build/zonas.geojson build/zbe.geojson build/simulaciones.json --clobber
+          gh release upload radares build/dgt.geojson build/osm.geojson build/zonas.geojson build/zbe.geojson build/semaforos.geojson build/simulaciones.json --clobber
       - name: Catálogo
         run: |
           python3 scripts/catalogo.py --salida build/catalogo.json
