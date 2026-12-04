@@ -1,0 +1,41 @@
+name: Sondeo de cámaras
+
+# Saca las etiquetas reales de OSM de las cámaras (highway=speed_camera) de España,
+# los semáforos que tienen cerca y las relaciones enforcement, para separar las de
+# semáforo en rojo de las de velocidad. Publica el JSON en la release «sondeo».
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sondear:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Consultar Overpass
+        run: |
+          cat > consulta.txt <<'EOF'
+          [out:json][timeout:600];
+          area["ISO3166-1"="ES"][admin_level=2]->.es;
+          node[highway=speed_camera](area.es)->.c;
+          .c out body;
+          rel(bn.c)[type=enforcement];
+          out body;
+          way(bn.c);
+          out tags;
+          node(around.c:40)[highway=traffic_signals];
+          out skel;
+          EOF
+          for u in https://overpass-api.de/api/interpreter https://overpass.kumi.systems/api/interpreter; do
+            curl -sfL --retry 3 --retry-delay 30 --retry-all-errors -m 900 --data-urlencode "data@consulta.txt" -o camaras-osm.json "$u" && break
+          done
+          ls -la camaras-osm.json
+          python3 -c "import json,collections as c;d=json.load(open('camaras-osm.json'))['elements'];print(c.Counter(e['type']+('/'+e['tags'].get('highway','') if e.get('tags') else '') for e in d).most_common(12))"
+      - name: Publicar
+        run: |
+          gh release view sondeo >/dev/null 2>&1 || gh release create sondeo --title "Sondeos" --notes "Muestras para decidir cambios; no las usa la app."
+          gh release upload sondeo camaras-osm.json --clobber
